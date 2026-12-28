@@ -162,6 +162,7 @@ private fun ArchiveApp(context: Context) {
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showSync by remember { mutableStateOf(false) }
+    var showSyncReceiveConfirm by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<ArchiveItem?>(null) }
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Άλλα") }
@@ -422,7 +423,43 @@ private fun ArchiveApp(context: Context) {
             TextButton(onClick = { showRestoreConfirm = false }) { Text("Διατήρηση τωρινών") }
         }
     )
-\n    if (showSync) AlertDialog(
+\n    if (showSyncReceiveConfirm) AlertDialog(
+        onDismissRequest = { showSyncReceiveConfirm = false },
+        title = { Text("Επιβεβαίωση συγχρονισμού") },
+        text = { Text("Τα έγγραφα και οι φάκελοι αυτής της συσκευής θα αντικατασταθούν από τα δεδομένα της άλλης συσκευής. Συνέχεια;") },
+        confirmButton = {
+            TextButton(onClick = {
+                showSyncReceiveConfirm = false
+                syncBusy = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val server = ServerSocket(PORT)
+                            syncServer = server
+                            val socket = server.accept()
+                            socket.getInputStream().use { input ->
+                                val temp = File(context.cacheDir, "incoming_backup.zip")
+                                temp.outputStream().use { input.copyTo(it) }
+                                temp.inputStream().use { restoreBackup(context, it) }
+                            }
+                            socket.close()
+                            server.close()
+                        }
+                        state = loadState(context)
+                        notice = "Ο συγχρονισμός ολοκληρώθηκε."
+                    } catch (_: Exception) {
+                        notice = "Δεν ολοκληρώθηκε η λήψη. Έλεγξε το Wi-Fi."
+                    } finally {
+                        syncBusy = false
+                        syncServer = null
+                    }
+                }
+            }) { Text("Συνέχεια") }
+        },
+        dismissButton = { TextButton(onClick = { showSyncReceiveConfirm = false }) { Text("Ακύρωση") } }
+    )
+
+    if (showSync) AlertDialog(
         onDismissRequest = { syncServer?.close(); syncServer = null; showSync = false },
         title = { Text("Συγχρονισμός μέσω Wi-Fi") },
         text = {
@@ -430,26 +467,9 @@ private fun ArchiveApp(context: Context) {
                 Text("Σύνδεσε τις δύο συσκευές στο ίδιο Wi-Fi. Ο συγχρονισμός μεταφέρει πλήρες αρχείο Backup.")
                 Text("IP αυτής της συσκευής: ${localWifiAddress(context)}")
                 OutlinedTextField(syncIp, { syncIp = it }, label = { Text("IP συσκευής αποστολής") }, singleLine = true)
-                TextButton(enabled = !syncBusy, onClick = {
-                    syncBusy = true
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                val server = ServerSocket(PORT)
-                                syncServer = server
-                                val socket = server.accept()
-                                socket.getInputStream().use { input ->
-                                    val temp = File(context.cacheDir, "incoming_backup.zip")
-                                    temp.outputStream().use { input.copyTo(it) }
-                                    temp.inputStream().use { restoreBackup(context, it) }
-                                }
-                                socket.close(); server.close()
-                            }
-                            state = loadState(context); notice = "Ο συγχρονισμός ολοκληρώθηκε."
-                        } catch (_: Exception) { notice = "Δεν ολοκληρώθηκε η λήψη. Έλεγξε το Wi-Fi." }
-                        finally { syncBusy = false; syncServer = null }
-                    }
-                }) { Text(if (syncBusy) "Αναμονή σύνδεσης…" else "Λήψη από άλλη συσκευή") }
+                TextButton(enabled = !syncBusy, onClick = { showSyncReceiveConfirm = true }) {
+                    Text(if (syncBusy) "Αναμονή σύνδεσης…" else "Λήψη από άλλη συσκευή")
+                }
                 TextButton(enabled = !syncBusy && syncIp.isNotBlank(), onClick = {
                     syncBusy = true
                     scope.launch {
