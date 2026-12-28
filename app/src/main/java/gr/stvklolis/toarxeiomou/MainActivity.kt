@@ -396,7 +396,8 @@ private fun ArchiveApp(context: Context) {
                 TextButton(onClick = { folderBrowsePath = ""; filter = "Φάκελοι" }) { Text("Φάκελοι") }
                 TextButton(onClick = { filter = "Κατηγορίες" }) { Text("Κατηγορίες") }
             }
-            when (filter) {
+            val activeFilter = if (query.isNotBlank()) "Όλα" else filter
+            when (activeFilter) {
                 "Φάκελοι" -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (folderBrowsePath.isNotBlank()) {
@@ -419,7 +420,7 @@ private fun ArchiveApp(context: Context) {
                         .filter { it.substringBeforeLast('/', "") == folderBrowsePath }
                         .sortedBy { it.substringAfterLast('/') }
                     val visibleDocuments = state.items
-                        .filter { it.folder == folderBrowsePath && it.title.contains(query, ignoreCase = true) }
+                        .filter { it.folder == folderBrowsePath && it.title.contains(query.trim(), ignoreCase = true) }
                         .sortedByDescending { it.createdAt }
 
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -528,9 +529,9 @@ private fun ArchiveApp(context: Context) {
                 else -> {
                     Text("Τα έγγραφά μου", style = MaterialTheme.typography.titleMedium)
                     val shown = state.items.filter {
-                        it.title.contains(query, true) &&
-                            (!filter.startsWith("folder:") || it.folder == filter.removePrefix("folder:")) &&
-                            (!filter.startsWith("category:") || it.category == filter.removePrefix("category:"))
+                        it.title.contains(query.trim(), ignoreCase = true) &&
+                            (!activeFilter.startsWith("folder:") || it.folder == activeFilter.removePrefix("folder:")) &&
+                            (!activeFilter.startsWith("category:") || it.category == activeFilter.removePrefix("category:"))
                     }.sortedByDescending { it.createdAt }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(shown, key = { it.id }) { item ->
