@@ -316,8 +316,12 @@ private fun ArchiveApp(context: Context) {
                     val visibleFolders = state.folders
                         .filter { it.substringBeforeLast('/', "") == folderBrowsePath }
                         .sortedBy { it.substringAfterLast('/') }
-                    LazyColumn {
-                        items(visibleFolders) { folderPath ->
+                    val visibleDocuments = state.items
+                        .filter { it.folder == folderBrowsePath && it.title.contains(query, ignoreCase = true) }
+                        .sortedByDescending { it.createdAt }
+
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(visibleFolders, key = { "folder:$it" }) { folderPath ->
                             ListItem(
                                 headlineContent = { Text(folderPath.substringAfterLast('/')) },
                                 supportingContent = {
@@ -330,6 +334,50 @@ private fun ArchiveApp(context: Context) {
                                 leadingContent = { Icon(Icons.Default.Folder, null) },
                                 modifier = Modifier.clickable { folderBrowsePath = folderPath }
                             )
+                        }
+                        items(visibleDocuments, key = { "document:${it.id}" }) { item ->
+                            Card(
+                                Modifier.fillMaxWidth().clickable {
+                                    runCatching {
+                                        val file = File(documentsDir(context), item.fileName)
+                                        val uri = FileProvider.getUriForFile(context, "gr.stvklolis.toarxeiomou.fileprovider", file)
+                                        val mime = if (item.fileName.endsWith(".pdf")) "application/pdf" else "image/*"
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW)
+                                                .setDataAndType(uri, mime)
+                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        )
+                                    }.onFailure { notice = "Δεν βρέθηκε εφαρμογή για το άνοιγμα αυτού του αρχείου." }
+                                }
+                            ) {
+                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        if (item.fileName.endsWith(".pdf")) Icons.Default.PictureAsPdf else Icons.Default.Image,
+                                        null,
+                                        tint = Color(0xFF657D95),
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                        Text(item.title)
+                                        Text(item.category, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    IconButton(onClick = {
+                                        selectedItem = item
+                                        renameTitle = item.title
+                                        showRename = true
+                                    }) { Icon(Icons.Default.Edit, "Επεξεργασία") }
+                                    IconButton(onClick = {
+                                        File(documentsDir(context), item.fileName).delete()
+                                        state.items.removeAll { it.id == item.id }
+                                        saveState(context, state)
+                                        state = loadState(context)
+                                        notice = "Το έγγραφο διαγράφηκε."
+                                    }) { Icon(Icons.Default.Delete, "Διαγραφή") }
+                                }
+                            }
+                        }
+                        if (visibleFolders.isEmpty() && visibleDocuments.isEmpty()) {
+                            item { Text("Δεν υπάρχουν υποφάκελοι ή έγγραφα εδώ.") }
                         }
                     }
                 }
