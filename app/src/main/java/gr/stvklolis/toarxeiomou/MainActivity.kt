@@ -177,6 +177,7 @@ private fun ArchiveApp(context: Context) {
     var showAdd by remember { mutableStateOf(false) }
     var showManage by remember { mutableStateOf(false) }
     var showEditCollection by remember { mutableStateOf(false) }
+    var returnToManageAfterEdit by remember { mutableStateOf(false) }
     var collectionOld by remember { mutableStateOf("") }
     var collectionNew by remember { mutableStateOf("") }
     var collectionIsFolder by remember { mutableStateOf(true) }
@@ -299,7 +300,27 @@ private fun ArchiveApp(context: Context) {
                 }
                 "Κατηγορίες" -> {
                     Text("Κατηγορίες", style = MaterialTheme.typography.titleMedium)
-                    LazyColumn { items(state.categories) { c -> ListItem(headlineContent = { Text(c) }, supportingContent = { Text("${state.items.count { it.category == c }} έγγραφα") }, leadingContent = { Icon(Icons.Default.Label, null) }, modifier = Modifier.clickable { filter = "category:$c" }) } }
+                    LazyColumn {
+                        items(state.categories.toList()) { c ->
+                            ListItem(
+                                headlineContent = { Text(c) },
+                                supportingContent = { Text("${state.items.count { it.category == c }} έγγραφα") },
+                                leadingContent = { Icon(Icons.Default.Label, null) },
+                                modifier = Modifier.clickable { filter = "category:$c" },
+                                trailingContent = {
+                                    IconButton(onClick = {
+                                        collectionOld = c
+                                        collectionNew = c
+                                        collectionIsFolder = false
+                                        returnToManageAfterEdit = false
+                                        showEditCollection = true
+                                    }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Επεξεργασία κατηγορίας")
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
                 else -> {
                     Text("Τα έγγραφά μου", style = MaterialTheme.typography.titleMedium)
@@ -439,7 +460,7 @@ private fun ArchiveApp(context: Context) {
                 state.categories.toList().forEach { categoryName ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(categoryName, Modifier.weight(1f))
-                        IconButton(onClick = { collectionOld = categoryName; collectionNew = categoryName; collectionIsFolder = false; showEditCollection = true; showManage = false }) {
+                        IconButton(onClick = { collectionOld = categoryName; collectionNew = categoryName; collectionIsFolder = false; returnToManageAfterEdit = true; showEditCollection = true; showManage = false }) {
                             Icon(Icons.Default.Edit, contentDescription = "Επεξεργασία")
                         }
                         IconButton(onClick = {
@@ -464,7 +485,7 @@ private fun ArchiveApp(context: Context) {
     )
 
     if (showEditCollection) AlertDialog(
-        onDismissRequest = { showEditCollection = false; showManage = true },
+        onDismissRequest = { showEditCollection = false; showManage = returnToManageAfterEdit },
         title = { Text(if (collectionIsFolder) "Μετονομασία φακέλου" else "Επεξεργασία κατηγορίας") },
         text = {
             OutlinedTextField(
@@ -516,11 +537,11 @@ private fun ArchiveApp(context: Context) {
                     state = loadState(context)
                     notice = if (collectionIsFolder) "Ο φάκελος ενημερώθηκε." else "Η κατηγορία ενημερώθηκε."
                     showEditCollection = false
-                    showManage = true
+                    showManage = returnToManageAfterEdit
                 }
             }) { Text("Αποθήκευση") }
         },
-        dismissButton = { TextButton(onClick = { showEditCollection = false; showManage = true }) { Text("Άκυρο") } }
+        dismissButton = { TextButton(onClick = { showEditCollection = false; showManage = returnToManageAfterEdit }) { Text("Άκυρο") } }
     )
 
     if (showSettings) AlertDialog(
