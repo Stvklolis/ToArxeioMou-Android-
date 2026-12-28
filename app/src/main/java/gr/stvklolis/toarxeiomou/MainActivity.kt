@@ -465,38 +465,59 @@ private fun ArchiveApp(context: Context) {
 
     if (showEditCollection) AlertDialog(
         onDismissRequest = { showEditCollection = false; showManage = true },
-        title = { Text(if (collectionIsFolder) "Μετονομασία φακέλου" else "Μετονομασία κατηγορίας") },
-        text = { OutlinedTextField(collectionNew, { collectionNew = it }, label = { Text("Νέο όνομα") }, singleLine = true) },
+        title = { Text(if (collectionIsFolder) "Μετονομασία φακέλου" else "Επεξεργασία κατηγορίας") },
+        text = {
+            OutlinedTextField(
+                value = collectionNew,
+                onValueChange = { collectionNew = it },
+                label = { Text(if (collectionIsFolder) "Νέο όνομα φακέλου" else "Νέο όνομα κατηγορίας") },
+                singleLine = true
+            )
+        },
         confirmButton = {
             TextButton(onClick = {
                 val clean = collectionNew.trim()
-                if (clean.isNotBlank() && (!collectionIsFolder || '/' !in clean)) {
-                    if (collectionIsFolder) {
-                        val parent = collectionOld.substringBeforeLast('/', "")
-                        val newPath = if (parent.isBlank()) clean else "$parent/$clean"
-                        if (newPath == collectionOld || newPath !in state.folders) {
-                            state.folders.replaceAll { path ->
-                                if (path == collectionOld) newPath
-                                else if (path.startsWith("$collectionOld/")) newPath + path.removePrefix(collectionOld)
-                                else path
-                            }
-                            state.items.filter { it.folder == collectionOld || it.folder.startsWith("$collectionOld/") }.forEach { item ->
-                                item.folder = if (item.folder == collectionOld) newPath else newPath + item.folder.removePrefix(collectionOld)
-                            }
-                            if (folderManagerPath == collectionOld || folderManagerPath.startsWith("$collectionOld/")) {
-                                folderManagerPath = newPath + folderManagerPath.removePrefix(collectionOld)
-                            }
-                        } else {
-                            notice = "Υπάρχει ήδη φάκελος με αυτό το όνομα."
+                var canSave = clean.isNotBlank() && (!collectionIsFolder || '/' !in clean)
+                if (canSave && collectionIsFolder) {
+                    val parent = collectionOld.substringBeforeLast('/', "")
+                    val newPath = if (parent.isBlank()) clean else "$parent/$clean"
+                    canSave = newPath == collectionOld || newPath !in state.folders
+                    if (canSave) {
+                        state.folders.replaceAll { path ->
+                            if (path == collectionOld) newPath
+                            else if (path.startsWith("$collectionOld/")) newPath + path.removePrefix(collectionOld)
+                            else path
+                        }
+                        state.items.filter { it.folder == collectionOld || it.folder.startsWith("$collectionOld/") }.forEach { item ->
+                            item.folder = if (item.folder == collectionOld) newPath else newPath + item.folder.removePrefix(collectionOld)
+                        }
+                        if (folderManagerPath == collectionOld || folderManagerPath.startsWith("$collectionOld/")) {
+                            folderManagerPath = newPath + folderManagerPath.removePrefix(collectionOld)
                         }
                     } else {
-                        val index = state.categories.indexOf(collectionOld)
-                        if (index >= 0 && clean !in state.categories) state.categories[index] = clean
-                        state.items.filter { it.category == collectionOld }.forEach { it.category = clean }
+                        notice = "Υπάρχει ήδη φάκελος με αυτό το όνομα."
                     }
-                    saveState(context, state); state = loadState(context)
+                } else if (canSave) {
+                    val index = state.categories.indexOf(collectionOld)
+                    val duplicateExists = state.categories.any { it != collectionOld && it.equals(clean, ignoreCase = true) }
+                    canSave = index >= 0 && !duplicateExists
+                    if (canSave) {
+                        state.categories[index] = clean
+                        state.items.filter { it.category == collectionOld }.forEach { it.category = clean }
+                    } else {
+                        notice = if (duplicateExists) "Υπάρχει ήδη κατηγορία με αυτό το όνομα." else "Η κατηγορία δεν βρέθηκε."
+                    }
+                } else {
+                    notice = "Το όνομα δεν είναι έγκυρο."
                 }
-                showEditCollection = false; showManage = true
+
+                if (canSave) {
+                    saveState(context, state)
+                    state = loadState(context)
+                    notice = if (collectionIsFolder) "Ο φάκελος ενημερώθηκε." else "Η κατηγορία ενημερώθηκε."
+                    showEditCollection = false
+                    showManage = true
+                }
             }) { Text("Αποθήκευση") }
         },
         dismissButton = { TextButton(onClick = { showEditCollection = false; showManage = true }) { Text("Άκυρο") } }
