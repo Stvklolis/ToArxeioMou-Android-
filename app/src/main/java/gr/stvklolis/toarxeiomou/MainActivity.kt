@@ -157,6 +157,10 @@ private fun ArchiveApp(context: Context) {
     var filter by remember { mutableStateOf("Όλα") }
     var themeName by remember { mutableStateOf(prefs.getString("theme", "Sky Blue") ?: "Sky Blue") }
     var showSettings by remember { mutableStateOf(false) }
+    var showChangePin by remember { mutableStateOf(false) }
+    var oldPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirmNewPin by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     var showManage by remember { mutableStateOf(false) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
@@ -403,12 +407,36 @@ private fun ArchiveApp(context: Context) {
                 TextButton(onClick = { backupCreator.launch("ToArxeioMou-Backup.zip") }) { Text("Δημιουργία πλήρους Backup") }
                 TextButton(onClick = { showRestoreConfirm = true }) { Text("Επαναφορά Backup") }
                 TextButton(onClick = { showSync = true; showSettings = false }) { Text("Συγχρονισμός μέσω Wi-Fi") }
+                TextButton(onClick = { showChangePin = true }) { Text("Αλλαγή PIN") }
                 TextButton(onClick = { unlocked = false; creatingPin = false; showSettings = false }) { Text("Κλείδωμα εφαρμογής") }
             }
         },
         confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Κλείσιμο") } }
     )
 
+
+    if (showChangePin) AlertDialog(
+        onDismissRequest = { showChangePin = false; oldPin = ""; newPin = ""; confirmNewPin = "" },
+        title = { Text("Αλλαγή PIN") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(oldPin, { oldPin = it.filter(Char::isDigit).take(8) }, label = { Text("Τωρινό PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                OutlinedTextField(newPin, { newPin = it.filter(Char::isDigit).take(8) }, label = { Text("Νέο PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                OutlinedTextField(confirmNewPin, { confirmNewPin = it.filter(Char::isDigit).take(8) }, label = { Text("Επιβεβαίωση νέου PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (hashPin(oldPin) == prefs.getString("pin_hash", "") && newPin.length >= 4 && newPin == confirmNewPin) {
+                    prefs.edit().putString("pin_hash", hashPin(newPin)).apply()
+                    notice = "Το PIN άλλαξε."
+                    showChangePin = false
+                    oldPin = ""; newPin = ""; confirmNewPin = ""
+                } else notice = "Έλεγξε το τωρινό PIN και τα δύο νέα PIN."
+            }) { Text("Αποθήκευση") }
+        },
+        dismissButton = { TextButton(onClick = { showChangePin = false }) { Text("Άκυρο") } }
+    )
 
     if (showRestoreConfirm) AlertDialog(
         onDismissRequest = { showRestoreConfirm = false },
