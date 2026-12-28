@@ -182,6 +182,7 @@ private fun ArchiveApp(context: Context) {
     var collectionNew by remember { mutableStateOf("") }
     var collectionIsFolder by remember { mutableStateOf(true) }
     var folderManagerPath by remember { mutableStateOf("") }
+    var folderBrowsePath by remember { mutableStateOf("") }
     var folderNameInput by remember { mutableStateOf("") }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
@@ -284,19 +285,53 @@ private fun ArchiveApp(context: Context) {
         Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HomeTile("Έγγραφα", Icons.Default.Description, Modifier.weight(1f), accent) { filter = "Όλα" }
-                HomeTile("Φάκελοι", Icons.Default.Folder, Modifier.weight(1f), accent) { filter = "Φάκελοι" }
+                HomeTile("Φάκελοι", Icons.Default.Folder, Modifier.weight(1f), accent) { folderBrowsePath = ""; filter = "Φάκελοι" }
             }
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Αναζήτηση τίτλου εγγράφου…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { filter = "Όλα" }) { Text("Όλα") }
-                TextButton(onClick = { filter = "Φάκελοι" }) { Text("Φάκελοι") }
+                TextButton(onClick = { folderBrowsePath = ""; filter = "Φάκελοι" }) { Text("Φάκελοι") }
                 TextButton(onClick = { filter = "Κατηγορίες" }) { Text("Κατηγορίες") }
             }
             when (filter) {
                 "Φάκελοι" -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Οι φάκελοί μου", style = MaterialTheme.typography.titleMedium); Spacer(Modifier.weight(1f)); TextButton(onClick = { showManage = true }) { Text("Διαχείριση") } }
-                    LazyColumn { items(state.folders) { f -> ListItem(headlineContent = { Text(f.replace("/", "  ›  ")) }, supportingContent = { Text("${state.items.count { it.folder == f }} έγγραφα") }, leadingContent = { Icon(Icons.Default.Folder, null) }, modifier = Modifier.clickable { filter = "folder:$f" }) } }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (folderBrowsePath.isNotBlank()) {
+                            TextButton(onClick = {
+                                folderBrowsePath = folderBrowsePath.substringBeforeLast('/', "")
+                            }) {
+                                Icon(Icons.Default.ArrowBack, contentDescription = null)
+                                Text("Πίσω")
+                            }
+                        }
+                        Text(
+                            if (folderBrowsePath.isBlank()) "Κεντρικοί φάκελοι"
+                            else folderBrowsePath.replace("/", "  ›  "),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { showManage = true }) { Text("Διαχείριση") }
+                    }
+                    val visibleFolders = state.folders
+                        .filter { it.substringBeforeLast('/', "") == folderBrowsePath }
+                        .sortedBy { it.substringAfterLast('/') }
+                    LazyColumn {
+                        items(visibleFolders) { folderPath ->
+                            ListItem(
+                                headlineContent = { Text(folderPath.substringAfterLast('/')) },
+                                supportingContent = {
+                                    val childCount = state.folders.count {
+                                        it.substringBeforeLast('/', "") == folderPath
+                                    }
+                                    val documentCount = state.items.count { it.folder == folderPath }
+                                    Text("$childCount υποφάκελοι · $documentCount έγγραφα")
+                                },
+                                leadingContent = { Icon(Icons.Default.Folder, null) },
+                                modifier = Modifier.clickable { folderBrowsePath = folderPath }
+                            )
+                        }
+                    }
                 }
                 "Κατηγορίες" -> {
                     Text("Κατηγορίες", style = MaterialTheme.typography.titleMedium)
