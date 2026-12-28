@@ -97,7 +97,10 @@ private fun createBackup(context: Context, output: OutputStream) {
         }
         zip.putNextEntry(ZipEntry("settings.json"))
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val settings = mapOf("theme" to (prefs.getString("theme", "Sky Blue") ?: "Sky Blue"))
+        val settings = mapOf(
+            "theme" to (prefs.getString("theme", "Sky Blue") ?: "Sky Blue"),
+            "pin_hash" to (prefs.getString("pin_hash", "") ?: "")
+        )
         zip.write(Gson().toJson(settings).toByteArray(Charsets.UTF_8))
         zip.closeEntry()
     }
@@ -107,6 +110,7 @@ private fun restoreBackup(context: Context, input: InputStream) {
     val staging = File(context.cacheDir, "restore_${System.currentTimeMillis()}").apply { mkdirs() }
     var restoredState: ArchiveState? = null
     var restoredTheme: String? = null
+    var restoredPinHash: String? = null
     ZipInputStream(BufferedInputStream(input)).use { zip ->
         var entry = zip.nextEntry
         while (entry != null) {
@@ -116,6 +120,7 @@ private fun restoreBackup(context: Context, input: InputStream) {
                 name == "archive.json" -> restoredState = Gson().fromJson(zip.readBytes().toString(Charsets.UTF_8), ArchiveState::class.java)
                 name == "settings.json" -> restoredTheme = runCatching {
                     val map = Gson().fromJson<Map<String, String>>(zip.readBytes().toString(Charsets.UTF_8), object : TypeToken<Map<String, String>>() {}.type)
+                    restoredPinHash = map["pin_hash"]?.takeIf { it.isNotBlank() }
                     map["theme"]
                 }.getOrNull()
                 name.startsWith("documents/") -> {
@@ -132,7 +137,10 @@ private fun restoreBackup(context: Context, input: InputStream) {
     targetDir.listFiles()?.forEach { it.delete() }
     staging.listFiles()?.forEach { it.copyTo(File(targetDir, it.name), overwrite = true) }
     saveState(context, state)
-    if (restoredTheme != null) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("theme", restoredTheme).apply()
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+        if (restoredTheme != null) putString("theme", restoredTheme)
+        if (restoredPinHash != null) putString("pin_hash", restoredPinHash)
+    }
     staging.deleteRecursively()
 }
 
