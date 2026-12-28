@@ -504,7 +504,8 @@ private fun ArchiveApp(context: Context) {
             TextButton(onClick = { showRestoreConfirm = false }) { Text("Διατήρηση τωρινών") }
         }
     )
-\n    if (showSyncReceiveConfirm) AlertDialog(
+
+    if (showSyncReceiveConfirm) AlertDialog(
         onDismissRequest = { showSyncReceiveConfirm = false },
         title = { Text("Επιβεβαίωση συγχρονισμού") },
         text = { Text("Τα έγγραφα και οι φάκελοι αυτής της συσκευής θα αντικατασταθούν από τα δεδομένα της άλλης συσκευής. Συνέχεια;") },
