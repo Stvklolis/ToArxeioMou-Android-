@@ -163,6 +163,11 @@ private fun ArchiveApp(context: Context) {
     var confirmNewPin by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     var showManage by remember { mutableStateOf(false) }
+    var showEditCollection by remember { mutableStateOf(false) }
+    var collectionOld by remember { mutableStateOf("") }
+    var collectionNew by remember { mutableStateOf("") }
+    var collectionIsFolder by remember { mutableStateOf(true) }
+    var folderParent by remember { mutableStateOf("") }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showSync by remember { mutableStateOf(false) }
@@ -383,17 +388,65 @@ private fun ArchiveApp(context: Context) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Φάκελοι", style = MaterialTheme.typography.titleSmall)
-                state.folders.forEach { f -> Row(verticalAlignment = Alignment.CenterVertically) { Text(f, Modifier.weight(1f)); TextButton(onClick = { state.folders.remove(f); state.items.filter { it.folder == f }.forEach { it.folder = "Προσωπικά" }; saveState(context, state); state = loadState(context) }) { Text("Διαγραφή") } } }
+                state.folders.toList().forEach { f ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(f, Modifier.weight(1f))
+                        TextButton(onClick = { collectionOld = f; collectionNew = f.substringAfterLast('/'); collectionIsFolder = true; showEditCollection = true; showManage = false }) { Text("Μετονομασία") }
+                        TextButton(onClick = { state.folders.remove(f); state.items.filter { it.folder == f || it.folder.startsWith("$f/") }.forEach { it.folder = "Προσωπικά" }; saveState(context, state); state = loadState(context) }) { Text("Διαγραφή") }
+                    }
+                }
                 OutlinedTextField(newName, { newName = it }, label = { Text("Νέος φάκελος") }, singleLine = true)
-                TextButton(onClick = { if (newName.isNotBlank() && newName !in state.folders) { state.folders.add(newName.trim()); newName = ""; saveState(context, state); state = loadState(context) } }) { Text("Προσθήκη φακέλου") }
+                Text("Υποφάκελος μέσα σε:")
+                TextButton(onClick = { folderParent = "" }) { Text(if (folderParent.isBlank()) "✓ Κεντρικός φάκελος" else "Κεντρικός φάκελος") }
+                state.folders.forEach { f -> TextButton(onClick = { folderParent = f }) { Text(if (folderParent == f) "✓ $f" else f) } }
+                TextButton(onClick = {
+                    val cleanName = newName.trim()
+                    val fullName = if (folderParent.isBlank()) cleanName else "$folderParent/$cleanName"
+                    if (cleanName.isNotBlank() && fullName !in state.folders) {
+                        state.folders.add(fullName); newName = ""; folderParent = ""
+                        saveState(context, state); state = loadState(context)
+                    }
+                }) { Text("Προσθήκη φακέλου") }
                 Divider()
                 Text("Κατηγορίες", style = MaterialTheme.typography.titleSmall)
-                state.categories.forEach { c -> Row(verticalAlignment = Alignment.CenterVertically) { Text(c, Modifier.weight(1f)); TextButton(onClick = { state.categories.remove(c); state.items.filter { it.category == c }.forEach { it.category = "Άλλα" }; saveState(context, state); state = loadState(context) }) { Text("Διαγραφή") } } }
+                state.categories.toList().forEach { c ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(c, Modifier.weight(1f))
+                        TextButton(onClick = { collectionOld = c; collectionNew = c; collectionIsFolder = false; showEditCollection = true; showManage = false }) { Text("Μετονομασία") }
+                        TextButton(onClick = { state.categories.remove(c); state.items.filter { it.category == c }.forEach { it.category = "Άλλα" }; saveState(context, state); state = loadState(context) }) { Text("Διαγραφή") }
+                    }
+                }
                 OutlinedTextField(newName, { newName = it }, label = { Text("Νέα κατηγορία") }, singleLine = true)
                 TextButton(onClick = { if (newName.isNotBlank() && newName !in state.categories) { state.categories.add(newName.trim()); newName = ""; saveState(context, state); state = loadState(context) } }) { Text("Προσθήκη κατηγορίας") }
             }
         },
         confirmButton = { TextButton(onClick = { showManage = false }) { Text("Κλείσιμο") } }
+    )
+
+    if (showEditCollection) AlertDialog(
+        onDismissRequest = { showEditCollection = false; showManage = true },
+        title = { Text(if (collectionIsFolder) "Μετονομασία φακέλου" else "Μετονομασία κατηγορίας") },
+        text = { OutlinedTextField(collectionNew, { collectionNew = it }, label = { Text("Νέο όνομα") }, singleLine = true) },
+        confirmButton = {
+            TextButton(onClick = {
+                val clean = collectionNew.trim()
+                if (clean.isNotBlank()) {
+                    if (collectionIsFolder) {
+                        state.folders.replaceAll { f -> if (f == collectionOld) clean else if (f.startsWith("$collectionOld/")) clean + f.removePrefix(collectionOld) else f }
+                        state.items.filter { it.folder == collectionOld || it.folder.startsWith("$collectionOld/") }.forEach { item ->
+                            item.folder = if (item.folder == collectionOld) clean else clean + item.folder.removePrefix(collectionOld)
+                        }
+                    } else {
+                        val index = state.categories.indexOf(collectionOld)
+                        if (index >= 0 && clean !in state.categories) state.categories[index] = clean
+                        state.items.filter { it.category == collectionOld }.forEach { it.category = clean }
+                    }
+                    saveState(context, state); state = loadState(context)
+                }
+                showEditCollection = false; showManage = true
+            }) { Text("Αποθήκευση") }
+        },
+        dismissButton = { TextButton(onClick = { showEditCollection = false; showManage = true }) { Text("Άκυρο") } }
     )
 
     if (showSettings) AlertDialog(
