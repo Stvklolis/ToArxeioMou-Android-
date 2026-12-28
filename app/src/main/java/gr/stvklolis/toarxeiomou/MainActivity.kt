@@ -14,6 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -291,7 +293,7 @@ private fun ArchiveApp(context: Context) {
             when (filter) {
                 "Φάκελοι" -> {
                     Row(verticalAlignment = Alignment.CenterVertically) { Text("Οι φάκελοί μου", style = MaterialTheme.typography.titleMedium); Spacer(Modifier.weight(1f)); TextButton(onClick = { showManage = true }) { Text("Διαχείριση") } }
-                    LazyColumn { items(state.folders) { f -> ListItem(headlineContent = { Text(f) }, supportingContent = { Text("${state.items.count { it.folder == f }} έγγραφα") }, leadingContent = { Icon(Icons.Default.Folder, null) }, modifier = Modifier.clickable { filter = "folder:$f" }) } }
+                    LazyColumn { items(state.folders) { f -> ListItem(headlineContent = { Text(f.replace("/", "  ›  ")) }, supportingContent = { Text("${state.items.count { it.folder == f }} έγγραφα") }, leadingContent = { Icon(Icons.Default.Folder, null) }, modifier = Modifier.clickable { filter = "folder:$f" }) } }
                 }
                 "Κατηγορίες" -> {
                     Text("Κατηγορίες", style = MaterialTheme.typography.titleMedium)
@@ -519,7 +521,7 @@ private fun ArchiveApp(context: Context) {
         confirmButton = {
             TextButton(onClick = {
                 val clean = collectionNew.trim()
-                if (clean.isNotBlank()) {
+                if (clean.isNotBlank() && (!collectionIsFolder || '/' !in clean)) {
                     if (collectionIsFolder) {
                         val parent = collectionOld.substringBeforeLast('/', "")
                         val newPath = if (parent.isBlank()) clean else "$parent/$clean"
