@@ -24,13 +24,13 @@ jobs:
         run: gradle assembleDebug --stacktrace
       - name: Prepare release files
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk ToArxeioMou-Android-1.0.5.apk
-          zip -r ToArxeioMou-Android-1.0.5-source.zip . -x '.git/*' '.gradle/*' '.kotlin/*' '**/build/*'
+          cp app/build/outputs/apk/debug/app-debug.apk ToArxeioMou-Android-1.0.6.apk
+          zip -r ToArxeioMou-Android-1.0.6-source.zip . -x '.git/*' '.gradle/*' '.kotlin/*' '**/build/*'
       - uses: actions/upload-artifact@v4
         with:
-          name: ToArxeioMou-Android-1.0.5-FULL
+          name: ToArxeioMou-Android-1.0.6-FULL
           path: |
-            ToArxeioMou-Android-1.0.5.apk
-            ToArxeioMou-Android-1.0.5-source.zip
+            ToArxeioMou-Android-1.0.6.apk
+            ToArxeioMou-Android-1.0.6-source.zip
           if-no-files-found: error
           retention-days: 30
