@@ -160,6 +160,7 @@ private fun localWifiAddress(context: Context): String {
 private fun ArchiveApp(context: Context) {
     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var unlocked by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinConfirm by remember { mutableStateOf("") }
@@ -272,6 +273,7 @@ private fun ArchiveApp(context: Context) {
 
     Scaffold(
         containerColor = accent.copy(alpha = 0.28f),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = { TopAppBar(title = { Text("ΤΟ ΑΡΧΕΙΟ ΜΟΥ") }, actions = {
             IconButton(onClick = { showManage = true }) { Icon(Icons.Default.FolderOpen, "Διαχείριση") }
             IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "Ρυθμίσεις") }
@@ -424,14 +426,14 @@ private fun ArchiveApp(context: Context) {
                 OutlinedTextField(folderNameInput, { folderNameInput = it }, Modifier.fillMaxWidth(),
                     label = { Text(if (folderManagerPath.isBlank()) "Όνομα νέου φακέλου" else "Όνομα νέου υποφακέλου") }, singleLine = true,
                     leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) })
-                Button(Modifier.fillMaxWidth(), enabled = folderNameInput.trim().isNotEmpty(), onClick = {
+                Button(onClick = {
                     val clean = folderNameInput.trim()
                     val newPath = if (folderManagerPath.isBlank()) clean else "$folderManagerPath/$clean"
                     if ('/' !in clean && newPath !in state.folders) {
                         state.folders.add(newPath); saveState(context, state); state = loadState(context)
                         folderNameInput = ""; notice = "Ο φάκελος δημιουργήθηκε."
                     } else notice = "Υπάρχει ήδη φάκελος με αυτό το όνομα."
-                }) { Text(if (folderManagerPath.isBlank()) "＋ Δημιουργία φακέλου" else "＋ Δημιουργία υποφακέλου") }
+                }, modifier = Modifier.fillMaxWidth(), enabled = folderNameInput.trim().isNotEmpty()) { Text(if (folderManagerPath.isBlank()) "＋ Δημιουργία φακέλου" else "＋ Δημιουργία υποφακέλου") }
                 Divider()
                 Text("ΚΑΤΗΓΟΡΙΕΣ", style = MaterialTheme.typography.titleSmall)
                 state.categories.toList().forEach { categoryName ->
@@ -449,13 +451,13 @@ private fun ArchiveApp(context: Context) {
                 }
                 OutlinedTextField(newName, { newName = it }, Modifier.fillMaxWidth(), label = { Text("Όνομα νέας κατηγορίας") }, singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Label, contentDescription = null) })
-                Button(Modifier.fillMaxWidth(), enabled = newName.trim().isNotEmpty(), onClick = {
+                Button(onClick = {
                     val clean = newName.trim()
                     if (clean !in state.categories) {
                         state.categories.add(clean); saveState(context, state); state = loadState(context)
                         newName = ""; notice = "Η κατηγορία δημιουργήθηκε."
                     } else notice = "Η κατηγορία υπάρχει ήδη."
-                }) { Text("＋ Δημιουργία κατηγορίας") }
+                }, modifier = Modifier.fillMaxWidth(), enabled = newName.trim().isNotEmpty()) { Text("＋ Δημιουργία κατηγορίας") }
             }
         },
         confirmButton = { TextButton(onClick = { showManage = false; folderManagerPath = ""; folderNameInput = ""; newName = "" }) { Text("Τέλος") } }
@@ -622,7 +624,12 @@ private fun ArchiveApp(context: Context) {
         confirmButton = { TextButton(onClick = { syncServer?.close(); syncServer = null; showSync = false }) { Text("Κλείσιμο") } }
     )
 
-    if (notice.isNotBlank()) LaunchedEffect(notice) { kotlinx.coroutines.delay(3500); notice = "" }
+    LaunchedEffect(notice) {
+        if (notice.isNotBlank()) {
+            snackbarHostState.showSnackbar(notice)
+            notice = ""
+        }
+    }
 }
 
 @Composable
