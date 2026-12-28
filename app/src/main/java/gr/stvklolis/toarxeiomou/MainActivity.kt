@@ -60,7 +60,7 @@ data class ArchiveItem(
 )
 data class ArchiveState(
     val items: MutableList<ArchiveItem> = mutableListOf(),
-    val folders: MutableList<String> = mutableListOf("Προσωπικά", "Οικονομικά", "Συμβόλαια"),
+    val folders: MutableList<String> = mutableListOf("Προσωπικά", "Οικονομικά", "Συμβόλαια", "Φωτό"),
     val categories: MutableList<String> = mutableListOf("Ταυτότητα", "Συμβόλαια", "Λογαριασμοί", "Εγγυήσεις", "Ιατρικά", "Άλλα")
 )
 
@@ -77,7 +77,9 @@ private fun hashPin(pin: String): String =
 private fun loadState(context: Context): ArchiveState {
     val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(DATA_KEY, null) ?: return ArchiveState()
     return runCatching {
-        Gson().fromJson<ArchiveState>(raw, object : TypeToken<ArchiveState>() {}.type) ?: ArchiveState()
+        (Gson().fromJson<ArchiveState>(raw, object : TypeToken<ArchiveState>() {}.type) ?: ArchiveState()).also { loaded ->
+            if ("Φωτό" !in loaded.folders) loaded.folders.add("Φωτό")
+        }
     }.getOrElse { ArchiveState() }
 }
 
@@ -269,7 +271,7 @@ private fun ArchiveApp(context: Context) {
     }
 
     Scaffold(
-        containerColor = Color(0xFFF9FAFC),
+        containerColor = accent.copy(alpha = 0.28f),
         topBar = { TopAppBar(title = { Text("ΤΟ ΑΡΧΕΙΟ ΜΟΥ") }, actions = {
             IconButton(onClick = { showManage = true }) { Icon(Icons.Default.FolderOpen, "Διαχείριση") }
             IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "Ρυθμίσεις") }
@@ -279,14 +281,12 @@ private fun ArchiveApp(context: Context) {
         Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HomeTile("Έγγραφα", Icons.Default.Description, Modifier.weight(1f), accent) { filter = "Όλα" }
-                HomeTile("Αγαπημένα", Icons.Default.Favorite, Modifier.weight(1f), accent) { filter = "Αγαπημένα" }
                 HomeTile("Φάκελοι", Icons.Default.Folder, Modifier.weight(1f), accent) { filter = "Φάκελοι" }
             }
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Αναζήτηση τίτλου εγγράφου…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { filter = "Όλα" }) { Text("Όλα") }
-                TextButton(onClick = { filter = "Αγαπημένα" }) { Text("Αγαπημένα") }
                 TextButton(onClick = { filter = "Φάκελοι" }) { Text("Φάκελοι") }
                 TextButton(onClick = { filter = "Κατηγορίες" }) { Text("Κατηγορίες") }
             }
@@ -300,10 +300,9 @@ private fun ArchiveApp(context: Context) {
                     LazyColumn { items(state.categories) { c -> ListItem(headlineContent = { Text(c) }, supportingContent = { Text("${state.items.count { it.category == c }} έγγραφα") }, leadingContent = { Icon(Icons.Default.Label, null) }, modifier = Modifier.clickable { filter = "category:$c" }) } }
                 }
                 else -> {
-                    Text(if (filter == "Αγαπημένα") "Αγαπημένα έγγραφα" else "Τα έγγραφά μου", style = MaterialTheme.typography.titleMedium)
+                    Text("Τα έγγραφά μου", style = MaterialTheme.typography.titleMedium)
                     val shown = state.items.filter {
                         it.title.contains(query, true) &&
-                            (filter != "Αγαπημένα" || it.favorite) &&
                             (!filter.startsWith("folder:") || it.folder == filter.removePrefix("folder:")) &&
                             (!filter.startsWith("category:") || it.category == filter.removePrefix("category:"))
                     }.sortedByDescending { it.createdAt }
@@ -323,7 +322,6 @@ private fun ArchiveApp(context: Context) {
                                         Text(item.title)
                                         Text("${item.category} • ${item.folder}", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    IconButton(onClick = { item.favorite = !item.favorite; saveState(context, state); state = loadState(context) }) { Icon(if (item.favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Αγαπημένο") }
                                     IconButton(onClick = { selectedItem = item; renameTitle = item.title; showRename = true }) { Icon(Icons.Default.Edit, "Επεξεργασία") }
                                     IconButton(onClick = { File(documentsDir(context), item.fileName).delete(); state.items.removeAll { it.id == item.id }; saveState(context, state); state = loadState(context); notice = "Το έγγραφο διαγράφηκε." }) { Icon(Icons.Default.Delete, "Διαγραφή") }
                                 }
@@ -394,124 +392,73 @@ private fun ArchiveApp(context: Context) {
     )
 
     if (showManage) AlertDialog(
-        onDismissRequest = { showManage = false; folderManagerPath = ""; folderNameInput = "" },
-        title = { Text("Οργάνωση φακέλων και κατηγοριών") },
+        onDismissRequest = { showManage = false; folderManagerPath = ""; folderNameInput = ""; newName = "" },
+        title = { Text("Φάκελοι και κατηγορίες") },
         text = {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ΦΑΚΕΛΟΙ", style = MaterialTheme.typography.titleSmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (folderManagerPath.isNotBlank()) {
-                        TextButton(onClick = { folderManagerPath = folderManagerPath.substringBeforeLast('/', "") }) {
-                            Icon(Icons.Default.ArrowBack, contentDescription = null)
-                            Text("Πίσω")
-                        }
+                    if (folderManagerPath.isNotBlank()) TextButton(onClick = { folderManagerPath = folderManagerPath.substringBeforeLast('/', "") }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = null); Text("Πίσω")
                     }
-                    Text(
-                        if (folderManagerPath.isBlank()) "Κεντρικοί φάκελοι" else folderManagerPath.replace("/", "  ›  "),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Text(if (folderManagerPath.isBlank()) "Κεντρικοί φάκελοι" else folderManagerPath.replace("/", "  ›  "))
                 }
-                val childFolders = state.folders.filter {
-                    it.substringBeforeLast('/', "") == folderManagerPath
-                }.sortedBy { it.substringAfterLast('/') }
-                if (childFolders.isEmpty()) {
-                    Text("Δεν υπάρχουν υποφάκελοι εδώ ακόμη.", style = MaterialTheme.typography.bodySmall)
-                }
+                val childFolders = state.folders.filter { it.substringBeforeLast('/', "") == folderManagerPath }.sortedBy { it.substringAfterLast('/') }
                 childFolders.forEach { child ->
-                    Row(
-                        Modifier.fillMaxWidth().background(accent.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
-                            .clickable { folderManagerPath = child }.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Folder, contentDescription = null)
-                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                            Text(child.substringAfterLast('/'))
-                            Text("\${state.items.count { it.folder == child }} έγγραφα", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth().background(accent.copy(alpha = 0.32f), RoundedCornerShape(12.dp)).padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).clickable { folderManagerPath = child }.padding(vertical = 8.dp)) {
+                            Text(child.substringAfterLast('/')); Text("Άνοιγμα υποφακέλων", style = MaterialTheme.typography.bodySmall)
                         }
-                        IconButton(onClick = {
-                            collectionOld = child
-                            collectionNew = child.substringAfterLast('/')
-                            collectionIsFolder = true
-                            showEditCollection = true
-                            showManage = false
-                        }) { Icon(Icons.Default.Edit, contentDescription = "Μετονομασία") }
+                        IconButton(onClick = { collectionOld = child; collectionNew = child.substringAfterLast('/'); collectionIsFolder = true; showEditCollection = true; showManage = false }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Επεξεργασία")
+                        }
                         IconButton(onClick = {
                             val parent = child.substringBeforeLast('/', "")
                             val destination = if (parent.isBlank()) "Προσωπικά" else parent
-                            state.items.filter { it.folder == child || it.folder.startsWith("$child/") }
-                                .forEach { it.folder = destination }
+                            state.items.filter { it.folder == child || it.folder.startsWith("$child/") }.forEach { it.folder = destination }
                             state.folders.removeAll { it == child || it.startsWith("$child/") }
-                            saveState(context, state)
-                            state = loadState(context)
+                            saveState(context, state); state = loadState(context); notice = "Ο φάκελος διαγράφηκε."
                         }) { Icon(Icons.Default.Delete, contentDescription = "Διαγραφή") }
-                        Icon(Icons.Default.ChevronRight, contentDescription = "Άνοιγμα")
                     }
                 }
-                OutlinedTextField(
-                    folderNameInput,
-                    { folderNameInput = it },
-                    Modifier.fillMaxWidth(),
-                    label = { Text(if (folderManagerPath.isBlank()) "Νέος κεντρικός φάκελος" else "Νέος υποφάκελος") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) }
-                )
-                Button(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        val clean = folderNameInput.trim().trim('/')
-                        val newPath = if (folderManagerPath.isBlank()) clean else "$folderManagerPath/$clean"
-                        if (clean.isNotBlank() && '/' !in clean && newPath !in state.folders) {
-                            state.folders.add(newPath)
-                            saveState(context, state)
-                            state = loadState(context)
-                            folderNameInput = ""
-                        } else {
-                            notice = "Δώσε νέο όνομα χωρίς / και χωρίς να υπάρχει ήδη."
-                        }
-                    }
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (folderManagerPath.isBlank()) "Δημιουργία φακέλου" else "Δημιουργία υποφακέλου")
-                }
+                OutlinedTextField(folderNameInput, { folderNameInput = it }, Modifier.fillMaxWidth(),
+                    label = { Text(if (folderManagerPath.isBlank()) "Όνομα νέου φακέλου" else "Όνομα νέου υποφακέλου") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) })
+                Button(Modifier.fillMaxWidth(), enabled = folderNameInput.trim().isNotEmpty(), onClick = {
+                    val clean = folderNameInput.trim()
+                    val newPath = if (folderManagerPath.isBlank()) clean else "$folderManagerPath/$clean"
+                    if ('/' !in clean && newPath !in state.folders) {
+                        state.folders.add(newPath); saveState(context, state); state = loadState(context)
+                        folderNameInput = ""; notice = "Ο φάκελος δημιουργήθηκε."
+                    } else notice = "Υπάρχει ήδη φάκελος με αυτό το όνομα."
+                }) { Text(if (folderManagerPath.isBlank()) "＋ Δημιουργία φακέλου" else "＋ Δημιουργία υποφακέλου") }
                 Divider()
                 Text("ΚΑΤΗΓΟΡΙΕΣ", style = MaterialTheme.typography.titleSmall)
                 state.categories.toList().forEach { categoryName ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(categoryName, Modifier.weight(1f))
-                        TextButton(onClick = {
-                            collectionOld = categoryName
-                            collectionNew = categoryName
-                            collectionIsFolder = false
-                            showEditCollection = true
-                            showManage = false
-                        }) { Text("Μετονομασία") }
+                        IconButton(onClick = { collectionOld = categoryName; collectionNew = categoryName; collectionIsFolder = false; showEditCollection = true; showManage = false }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Επεξεργασία")
+                        }
                         IconButton(onClick = {
                             state.categories.remove(categoryName)
                             state.items.filter { it.category == categoryName }.forEach { it.category = "Άλλα" }
-                            saveState(context, state)
-                            state = loadState(context)
+                            saveState(context, state); state = loadState(context); notice = "Η κατηγορία διαγράφηκε."
                         }) { Icon(Icons.Default.Delete, contentDescription = "Διαγραφή") }
                     }
                 }
-                OutlinedTextField(newName, { newName = it }, Modifier.fillMaxWidth(), label = { Text("Νέα κατηγορία") }, singleLine = true)
-                TextButton(onClick = {
+                OutlinedTextField(newName, { newName = it }, Modifier.fillMaxWidth(), label = { Text("Όνομα νέας κατηγορίας") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Label, contentDescription = null) })
+                Button(Modifier.fillMaxWidth(), enabled = newName.trim().isNotEmpty(), onClick = {
                     val clean = newName.trim()
-                    if (clean.isNotBlank() && clean !in state.categories) {
-                        state.categories.add(clean)
-                        newName = ""
-                        saveState(context, state)
-                        state = loadState(context)
-                    }
-                }) { Text("Προσθήκη κατηγορίας") }
+                    if (clean !in state.categories) {
+                        state.categories.add(clean); saveState(context, state); state = loadState(context)
+                        newName = ""; notice = "Η κατηγορία δημιουργήθηκε."
+                    } else notice = "Η κατηγορία υπάρχει ήδη."
+                }) { Text("＋ Δημιουργία κατηγορίας") }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { showManage = false; folderManagerPath = ""; folderNameInput = "" }) { Text("Κλείσιμο") }
-        }
+        confirmButton = { TextButton(onClick = { showManage = false; folderManagerPath = ""; folderNameInput = ""; newName = "" }) { Text("Τέλος") } }
     )
 
     if (showEditCollection) AlertDialog(
