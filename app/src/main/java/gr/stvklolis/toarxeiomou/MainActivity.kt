@@ -1,12 +1,14 @@
 package gr.stvklolis.toarxeiomou
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfDocument
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.core.content.FileProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -286,7 +288,14 @@ private fun ArchiveApp(context: Context) {
                     }.sortedByDescending { it.createdAt }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(shown, key = { it.id }) { item ->
-                            Card(Modifier.fillMaxWidth()) {
+                            Card(Modifier.fillMaxWidth().clickable {
+                                runCatching {
+                                    val file = File(documentsDir(context), item.fileName)
+                                    val uri = FileProvider.getUriForFile(context, "gr.stvklolis.toarxeiomou.fileprovider", file)
+                                    val mime = if (item.fileName.endsWith(".pdf")) "application/pdf" else "image/*"
+                                    context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                                }.onFailure { notice = "Δεν βρέθηκε εφαρμογή για το άνοιγμα αυτού του αρχείου." }
+                            }) {
                                 Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(if (item.fileName.endsWith(".pdf")) Icons.Default.PictureAsPdf else Icons.Default.Image, null, tint = Color(0xFF657D95), modifier = Modifier.size(30.dp))
                                     Column(Modifier.weight(1f).padding(start = 10.dp)) {
