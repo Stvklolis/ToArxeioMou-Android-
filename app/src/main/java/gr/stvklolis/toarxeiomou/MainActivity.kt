@@ -7,6 +7,14 @@ import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfDocument
 import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import androidx.print.PrintHelper
 import androidx.activity.ComponentActivity
 import androidx.core.content.FileProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -146,6 +154,100 @@ private fun restoreBackup(context: Context, input: InputStream) {
         if (restoredPinHash != null) putString("pin_hash", restoredPinHash)
     }
     staging.deleteRecursively()
+}
+
+
+private fun shareArchiveFile(context: Context, file: File, title: String) {
+    if (!file.exists()) throw FileNotFoundException("File not found")
+    val uri = FileProvider.getUriForFile(context, "gr.stvklolis.toarxeiomou.fileprovider", file)
+    val mime = when (file.extension.lowercase()) {
+        "pdf" -> "application/pdf"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "zip" -> "application/zip"
+        else -> "*/*"
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, title))
+}
+
+private fun createFolderArchive(context: Context, folderPath: String): File {
+    val archive = File(context.cacheDir, "shared_${UUID.randomUUID()}.zip")
+    val items = loadState(context).items.filter {
+        it.folder == folderPath || it.folder.startsWith("$folderPath/")
+    }
+    require(items.isNotEmpty()) { "Ο φάκελος δεν περιέχει έγγραφα." }
+    ZipOutputStream(BufferedOutputStream(archive.outputStream())).use { zip ->
+        items.forEach { item ->
+            val source = File(documentsDir(context), item.fileName)
+            if (source.isFile) {
+                val relativeFolder = item.folder.removePrefix(folderPath).trimStart('/')
+                val entryName = listOf(relativeFolder, item.title.replace("/", "_") + "." + source.extension)
+                    .filter { it.isNotBlank() }.joinToString("/")
+                zip.putNextEntry(ZipEntry(entryName))
+                source.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+    return archive
+}
+
+private fun printArchiveFile(context: Context, file: File) {
+    if (!file.exists()) throw FileNotFoundException("File not found")
+    if (file.extension.equals("pdf", ignoreCase = true)) {
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
+        printManager.print(file.nameWithoutExtension, object : PrintDocumentAdapter() {
+            override fun onLayout(
+                oldAttributes: PrintAttributes?,
+                newAttributes: PrintAttributes,
+                cancellationSignal: CancellationSignal,
+                callback: LayoutResultCallback,
+                extras: android.os.Bundle?
+            ) {
+                if (cancellationSignal.isCanceled) {
+                    callback.onLayoutCancelled()
+                    return
+                }
+                val info = PrintDocumentInfo.Builder(file.name)
+                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                    .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                    .build()
+                callback.onLayoutFinished(info, true)
+            }
+
+            override fun onWrite(
+                pages: Array<out PageRange>,
+                destination: ParcelFileDescriptor,
+                cancellationSignal: CancellationSignal,
+                callback: WriteResultCallback
+            ) {
+                try {
+                    if (cancellationSignal.isCanceled) {
+                        callback.onWriteCancelled()
+                        return
+                    }
+                    FileInputStream(file).use { input ->
+                        FileOutputStream(destination.fileDescriptor).use { output -> input.copyTo(output) }
+                    }
+                    callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } catch (error: Exception) {
+                    callback.onWriteFailed(error.message)
+                }
+            }
+        }, null)
+    } else {
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+            ?: throw IllegalArgumentException("Δεν ήταν δυνατή η ανάγνωση της εικόνας.")
+        PrintHelper(context).apply {
+            scaleMode = PrintHelper.SCALE_MODE_FIT
+            colorMode = PrintHelper.COLOR_MODE_COLOR
+        }.printBitmap(file.nameWithoutExtension, bitmap)
+    }
 }
 
 private fun localWifiAddress(context: Context): String {
@@ -332,6 +434,14 @@ private fun ArchiveApp(context: Context) {
                                     Text("$childCount υποφάκελοι · $documentCount έγγραφα")
                                 },
                                 leadingContent = { Icon(Icons.Default.Folder, null) },
+                                trailingContent = {
+                                    IconButton(onClick = {
+                                        runCatching {
+                                            val archive = createFolderArchive(context, folderPath)
+                                            shareArchiveFile(context, archive, "Αποστολή φακέλου")
+                                        }.onFailure { notice = it.message ?: "Αποτυχία αποστολής φακέλου." }
+                                    }) { Icon(Icons.Default.Share, contentDescription = "Αποστολή φακέλου") }
+                                },
                                 modifier = Modifier.clickable { folderBrowsePath = folderPath }
                             )
                         }
@@ -361,6 +471,16 @@ private fun ArchiveApp(context: Context) {
                                         Text(item.title)
                                         Text(item.category, style = MaterialTheme.typography.bodySmall)
                                     }
+                                    IconButton(onClick = {
+                                        runCatching {
+                                            shareArchiveFile(context, File(documentsDir(context), item.fileName), "Αποστολή εγγράφου")
+                                        }.onFailure { notice = it.message ?: "Αποτυχία αποστολής εγγράφου." }
+                                    }) { Icon(Icons.Default.Share, "Αποστολή") }
+                                    IconButton(onClick = {
+                                        runCatching {
+                                            printArchiveFile(context, File(documentsDir(context), item.fileName))
+                                        }.onFailure { notice = it.message ?: "Αποτυχία εκτύπωσης." }
+                                    }) { Icon(Icons.Default.Print, "Εκτύπωση") }
                                     IconButton(onClick = {
                                         selectedItem = item
                                         renameTitle = item.title
