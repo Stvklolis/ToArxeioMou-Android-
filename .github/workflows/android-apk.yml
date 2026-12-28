@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+concurrency:
+  group: to-arxeio-mou-android-build
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -18,7 +21,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Build APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace
       - name: Package complete project
         run: zip -r ToArxeioMou-Android-1.0.0-source.zip . -x '.git/*' '.gradle/*' '**/build/*'
       - uses: actions/upload-artifact@v4
