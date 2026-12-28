@@ -391,7 +391,7 @@ private fun ArchiveApp(context: Context) {
                 tones.forEach { (name, _) -> TextButton(onClick = { themeName = name; prefs.edit().putString("theme", name).apply() }) { Text(if (themeName == name) "✓ $name" else name) } }
                 Divider()
                 TextButton(onClick = { backupCreator.launch("ToArxeioMou-Backup.zip") }) { Text("Δημιουργία πλήρους Backup") }
-                TextButton(onClick = { showSettings = false; backupPicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Επαναφορά Backup") }
+                TextButton(onClick = { showRestoreConfirm = true }) { Text("Επαναφορά Backup") }
                 TextButton(onClick = { showSync = true; showSettings = false }) { Text("Συγχρονισμός μέσω Wi-Fi") }
                 TextButton(onClick = { unlocked = false; creatingPin = false; showSettings = false }) { Text("Κλείδωμα εφαρμογής") }
             }
@@ -399,7 +399,21 @@ private fun ArchiveApp(context: Context) {
         confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Κλείσιμο") } }
     )
 
-    if (showSync) AlertDialog(
+
+    if (showRestoreConfirm) AlertDialog(
+        onDismissRequest = { showRestoreConfirm = false },
+        title = { Text("Επαναφορά αντιγράφου") },
+        text = { Text("Η επαναφορά θα αντικαταστήσει τα υπάρχοντα έγγραφα και τις ρυθμίσεις. Θέλεις να διατηρήσεις τα σημερινά δεδομένα;") },
+        confirmButton = {
+            TextButton(onClick = { showRestoreConfirm = false; showSettings = false; backupPicker.launch(arrayOf("application/zip", "application/octet-stream")) }) {
+                Text("Αντικατάσταση")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { showRestoreConfirm = false }) { Text("Διατήρηση τωρινών") }
+        }
+    )
+\n    if (showSync) AlertDialog(
         onDismissRequest = { syncServer?.close(); syncServer = null; showSync = false },
         title = { Text("Συγχρονισμός μέσω Wi-Fi") },
         text = {
