@@ -1,16 +1,22 @@
 package gr.stvklolis.toarxeiomou
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfDocument
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -18,104 +24,279 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.*
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-data class ArchiveItem(val id:String, var title:String, var fileName:String, var category:String, var folder:String, var favorite:Boolean=false)
-data class ArchiveState(val items:MutableList<ArchiveItem> = mutableListOf(), val folders:MutableList<String> = mutableListOf("Προσωπικά","Οικονομικά","Συμβόλαια"), val categories:MutableList<String> = mutableListOf("Ταυτότητα","Συμβόλαια","Λογαριασμοί","Εγγυήσεις","Άλλα"))
+private const val PREFS = "to_arxeio_mou"
+private const val DATA_KEY = "archive_data"
+private const val PORT = 39871
+
+data class ArchiveItem(
+    val id: String,
+    var title: String,
+    var fileName: String,
+    var category: String,
+    var folder: String,
+    var favorite: Boolean = false,
+    var createdAt: Long = System.currentTimeMillis()
+)
+data class ArchiveState(
+    val items: MutableList<ArchiveItem> = mutableListOf(),
+    val folders: MutableList<String> = mutableListOf("Προσωπικά", "Οικονομικά", "Συμβόλαια"),
+    val categories: MutableList<String> = mutableListOf("Ταυτότητα", "Συμβόλαια", "Λογαριασμοί", "Εγγυήσεις", "Ιατρικά", "Άλλα")
+)
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState:Bundle?) { super.onCreate(savedInstanceState); setContent { ArchiveApp(this) } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { ArchiveApp(this) }
+    }
+}
+
+private fun hashPin(pin: String): String =
+    MessageDigest.getInstance("SHA-256").digest(pin.toByteArray()).joinToString("") { "%02x".format(it) }
+
+private fun loadState(context: Context): ArchiveState {
+    val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(DATA_KEY, null) ?: return ArchiveState()
+    return runCatching {
+        Gson().fromJson<ArchiveState>(raw, object : TypeToken<ArchiveState>() {}.type) ?: ArchiveState()
+    }.getOrElse { ArchiveState() }
+}
+
+private fun saveState(context: Context, state: ArchiveState) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(DATA_KEY, Gson().toJson(state)).apply()
+}
+
+private fun documentsDir(context: Context) = File(context.filesDir, "documents").apply { mkdirs() }
+
+private fun createBackup(context: Context, output: OutputStream) {
+    ZipOutputStream(BufferedOutputStream(output)).use { zip ->
+        zip.putNextEntry(ZipEntry("archive.json"))
+        zip.write(Gson().toJson(loadState(context)).toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+        documentsDir(context).listFiles()?.filter { it.isFile }?.forEach { file ->
+            zip.putNextEntry(ZipEntry("documents/${file.name}"))
+            file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+        }
+        zip.putNextEntry(ZipEntry("settings.json"))
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val settings = mapOf("theme" to (prefs.getString("theme", "Sky Blue") ?: "Sky Blue"))
+        zip.write(Gson().toJson(settings).toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+    }
+}
+
+private fun restoreBackup(context: Context, input: InputStream) {
+    val staging = File(context.cacheDir, "restore_${System.currentTimeMillis()}").apply { mkdirs() }
+    var restoredState: ArchiveState? = null
+    var restoredTheme: String? = null
+    ZipInputStream(BufferedInputStream(input)).use { zip ->
+        var entry = zip.nextEntry
+        while (entry != null) {
+            val name = entry.name
+            require(!name.startsWith("/") && !name.contains("..")) { "Invalid backup path" }
+            when {
+                name == "archive.json" -> restoredState = Gson().fromJson(zip.readBytes().toString(Charsets.UTF_8), ArchiveState::class.java)
+                name == "settings.json" -> restoredTheme = runCatching {
+                    val map = Gson().fromJson<Map<String, String>>(zip.readBytes().toString(Charsets.UTF_8), object : TypeToken<Map<String, String>>() {}.type)
+                    map["theme"]
+                }.getOrNull()
+                name.startsWith("documents/") -> {
+                    val target = File(staging, name.removePrefix("documents/"))
+                    target.outputStream().use { zip.copyTo(it) }
+                }
+            }
+            zip.closeEntry()
+            entry = zip.nextEntry
+        }
+    }
+    val state = requireNotNull(restoredState) { "Backup file is invalid" }
+    val targetDir = documentsDir(context)
+    targetDir.listFiles()?.forEach { it.delete() }
+    staging.listFiles()?.forEach { it.copyTo(File(targetDir, it.name), overwrite = true) }
+    saveState(context, state)
+    if (restoredTheme != null) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("theme", restoredTheme).apply()
+    staging.deleteRecursively()
+}
+
+private fun localWifiAddress(context: Context): String {
+    val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    @Suppress("DEPRECATION")
+    val ip = wifi.connectionInfo.ipAddress
+    return listOf(ip and 0xff, ip shr 8 and 0xff, ip shr 16 and 0xff, ip shr 24 and 0xff).joinToString(".")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ArchiveApp(context:Context) {
-    val prefs = remember { context.getSharedPreferences("archive",Context.MODE_PRIVATE) }
+private fun ArchiveApp(context: Context) {
+    val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
     var unlocked by remember { mutableStateOf(false) }
-    var entered by remember { mutableStateOf("") }
+    var pinInput by remember { mutableStateOf("") }
+    var pinConfirm by remember { mutableStateOf("") }
+    var creatingPin by remember { mutableStateOf(!prefs.contains("pin_hash")) }
     var state by remember { mutableStateOf(loadState(context)) }
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("Όλα") }
-    var themeName by remember { mutableStateOf(prefs.getString("theme","Sky Blue") ?: "Sky Blue") }
+    var themeName by remember { mutableStateOf(prefs.getString("theme", "Sky Blue") ?: "Sky Blue") }
     var showSettings by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
-    var showNewFolder by remember { mutableStateOf(false) }
-    var showNewCategory by remember { mutableStateOf(false) }
+    var showManage by remember { mutableStateOf(false) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var showSync by remember { mutableStateOf(false) }
+    var selectedItem by remember { mutableStateOf<ArchiveItem?>(null) }
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Άλλα") }
     var folder by remember { mutableStateOf("Προσωπικά") }
     var newName by remember { mutableStateOf("") }
+    var renameTitle by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
-    val tones = linkedMapOf("Sky Blue" to Color(0xFFDCEAF7),"Lavender" to Color(0xFFE7DFF2),"Mint Green" to Color(0xFFDDEDE3),"Peach" to Color(0xFFF6E5D9),"Vanilla" to Color(0xFFF4EBCB),"Rose" to Color(0xFFF1DFE5))
+    var syncIp by remember { mutableStateOf("") }
+    var syncBusy by remember { mutableStateOf(false) }
+    var syncServer by remember { mutableStateOf<ServerSocket?>(null) }
+    var pendingCameraImages by remember { mutableStateOf(mutableListOf<String>()) }
+    var showScanFinish by remember { mutableStateOf(false) }
+
+    val tones = linkedMapOf(
+        "Sky Blue" to Color(0xFFDCEAF7), "Lavender" to Color(0xFFE7DFF2),
+        "Mint Green" to Color(0xFFDDEDE3), "Peach" to Color(0xFFF6E5D9),
+        "Vanilla" to Color(0xFFF4EBCB), "Rose" to Color(0xFFF1DFE5)
+    )
     val accent = tones[themeName] ?: tones.getValue("Sky Blue")
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null && title.isNotBlank()) runCatching {
-            val extension = context.contentResolver.getType(uri)?.substringAfter("/") ?: "file"
-            val fileName = "document_${System.currentTimeMillis()}.${extension.replace("jpeg","jpg")}"
-            val target = File(context.filesDir,"documents").apply{mkdirs()}.resolve(fileName)
-            context.contentResolver.openInputStream(uri)!!.use { input -> target.outputStream().use { input.copyTo(it) } }
-            state.items.add(ArchiveItem(UUID.randomUUID().toString(),title.trim(),fileName,category,folder))
-            saveState(context,state); state=loadState(context); title=""
-            notice="Το έγγραφο αποθηκεύτηκε."
-        }.onFailure { notice="Αποτυχία εισαγωγής αρχείου." }
-        else if(uri!=null) notice="Συμπλήρωσε τίτλο πριν επιλέξεις αρχείο."
+
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && title.isNotBlank()) {
+            runCatching {
+                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val ext = when {
+                    mime == "application/pdf" -> "pdf"
+                    mime.startsWith("image/") -> if (mime.contains("png")) "png" else "jpg"
+                    else -> "bin"
+                }
+                val name = "doc_${UUID.randomUUID()}.$ext"
+                val target = File(documentsDir(context), name)
+                context.contentResolver.openInputStream(uri)!!.use { input -> target.outputStream().use { input.copyTo(it) } }
+                state.items.add(ArchiveItem(UUID.randomUUID().toString(), title.trim(), name, category, folder))
+                saveState(context, state); state = loadState(context); title = ""
+                notice = "Το έγγραφο αποθηκεύτηκε."
+            }.onFailure { notice = "Δεν ήταν δυνατή η εισαγωγή του αρχείου." }
+        } else if (uri != null) notice = "Ο τίτλος είναι υποχρεωτικός."
     }
-    if(!unlocked) {
-        Surface(Modifier.fillMaxSize(),color=accent) {
-            Column(Modifier.fillMaxSize().padding(24.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
-                Icon(Icons.Default.FolderCopy,null,tint=Color(0xFF526D86),modifier=Modifier.size(76.dp))
-                Text("ΤΟ ΑΡΧΕΙΟ ΜΟΥ",fontSize=26.sp,color=Color(0xFF34516D))
-                Spacer(Modifier.height(20.dp))
-                Text(if(prefs.contains("pin")) "Εισαγωγή PIN" else "Δημιουργία προσωπικού PIN")
-                OutlinedTextField(entered,{entered=it.filter(Char::isDigit).take(8)},label={Text("PIN")})
-                Button(onClick={
-                    if(!prefs.contains("pin") && entered.length>=4){prefs.edit().putString("pin",entered).apply();unlocked=true;entered=""}
-                    else if(entered==prefs.getString("pin","")){unlocked=true;entered=""}
-                    else notice="Λανθασμένο PIN. Χρειάζονται τουλάχιστον 4 ψηφία."
-                }) { Text(if(prefs.contains("pin")) "Ξεκλείδωμα" else "Αποθήκευση PIN") }
-                Text(notice)
+    val backupCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) runCatching {
+            context.contentResolver.openOutputStream(uri)!!.use { createBackup(context, it) }
+            notice = "Το πλήρες αντίγραφο ασφαλείας δημιουργήθηκε."
+        }.onFailure { notice = "Αποτυχία δημιουργίας αντιγράφου." }
+    }
+    val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            context.contentResolver.openInputStream(uri)?.use { restoreBackup(context, it) }
+            state = loadState(context)
+            themeName = prefs.getString("theme", "Sky Blue") ?: "Sky Blue"
+            notice = "Η επαναφορά ολοκληρώθηκε."
+        }
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap != null) runCatching {
+            val name = "scan_${UUID.randomUUID()}.jpg"
+            File(documentsDir(context), name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            pendingCameraImages.add(name)
+            showScanFinish = true
+            notice = "Η σελίδα προστέθηκε στη σάρωση."
+        }.onFailure { notice = "Αποτυχία αποθήκευσης φωτογραφίας." }
+    }
+
+    if (!unlocked) {
+        Surface(Modifier.fillMaxSize(), color = accent) {
+            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.FolderCopy, null, tint = Color(0xFF526D86), modifier = Modifier.size(76.dp))
+                Text("ΤΟ ΑΡΧΕΙΟ ΜΟΥ", fontSize = 26.sp, color = Color(0xFF34516D))
+                Spacer(Modifier.height(18.dp))
+                Text(if (creatingPin) "Δημιουργία προσωπικού PIN" else "Εισαγωγή PIN")
+                OutlinedTextField(pinInput, { pinInput = it.filter(Char::isDigit).take(8) }, label = { Text("PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                if (creatingPin) OutlinedTextField(pinConfirm, { pinConfirm = it.filter(Char::isDigit).take(8) }, label = { Text("Επιβεβαίωση PIN") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                Button(onClick = {
+                    if (creatingPin && pinInput.length >= 4 && pinInput == pinConfirm) {
+                        prefs.edit().putString("pin_hash", hashPin(pinInput)).apply(); unlocked = true
+                        pinInput = ""; pinConfirm = ""
+                    } else if (!creatingPin && hashPin(pinInput) == prefs.getString("pin_hash", "")) {
+                        unlocked = true; pinInput = ""
+                    } else notice = if (creatingPin) "Τα PIN πρέπει να ταιριάζουν και να έχουν 4–8 ψηφία." else "Λανθασμένο PIN."
+                }) { Text(if (creatingPin) "Αποθήκευση PIN" else "Ξεκλείδωμα") }
+                if (notice.isNotBlank()) Text(notice)
             }
         }
         return
     }
-    Scaffold(containerColor=Color(0xFFF9FAFC),topBar={TopAppBar(title={Text("ΤΟ ΑΡΧΕΙΟ ΜΟΥ")},actions={IconButton(onClick={showSettings=true}){Icon(Icons.Default.Settings,null)}})},floatingActionButton={FloatingActionButton(onClick={showAdd=true},containerColor=accent){Icon(Icons.Default.Add,null)}}) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().padding(horizontal=16.dp)) {
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                HomeTile("Έγγραφα",Icons.Default.Description,Modifier.weight(1f),accent){filter="Όλα"}
-                HomeTile("Αγαπημένα",Icons.Default.Favorite,Modifier.weight(1f),accent){filter="Αγαπημένα"}
-                HomeTile("Φάκελοι",Icons.Default.Folder,Modifier.weight(1f),accent){filter="Φάκελοι"}
+
+    Scaffold(
+        containerColor = Color(0xFFF9FAFC),
+        topBar = { TopAppBar(title = { Text("ΤΟ ΑΡΧΕΙΟ ΜΟΥ") }, actions = {
+            IconButton(onClick = { showManage = true }) { Icon(Icons.Default.FolderOpen, "Διαχείριση") }
+            IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "Ρυθμίσεις") }
+        }) },
+        floatingActionButton = { FloatingActionButton(onClick = { showAdd = true }, containerColor = accent) { Icon(Icons.Default.Add, "Προσθήκη") } }
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HomeTile("Έγγραφα", Icons.Default.Description, Modifier.weight(1f), accent) { filter = "Όλα" }
+                HomeTile("Αγαπημένα", Icons.Default.Favorite, Modifier.weight(1f), accent) { filter = "Αγαπημένα" }
+                HomeTile("Φάκελοι", Icons.Default.Folder, Modifier.weight(1f), accent) { filter = "Φάκελοι" }
             }
             Spacer(Modifier.height(12.dp))
-            OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),placeholder={Text("Αναζήτηση τίτλου εγγράφου…")},leadingIcon={Icon(Icons.Default.Search,null)},singleLine=true)
-            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick={filter="Όλα"}){Text("Όλα")}
-                TextButton(onClick={filter="Αγαπημένα"}){Text("Αγαπημένα")}
-                TextButton(onClick={filter="Φάκελοι"}){Text("Φάκελοι")}
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Αναζήτηση τίτλου εγγράφου…") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { filter = "Όλα" }) { Text("Όλα") }
+                TextButton(onClick = { filter = "Αγαπημένα" }) { Text("Αγαπημένα") }
+                TextButton(onClick = { filter = "Φάκελοι" }) { Text("Φάκελοι") }
+                TextButton(onClick = { filter = "Κατηγορίες" }) { Text("Κατηγορίες") }
             }
-            if(filter=="Φάκελοι") {
-                Row(verticalAlignment=Alignment.CenterVertically){Text("Οι φάκελοί μου",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.weight(1f));TextButton(onClick={showNewFolder=true}){Text("Νέος φάκελος")}}
-                LazyColumn { items(state.folders){ f -> ListItem(headlineContent={Text(f)},supportingContent={Text("${state.items.count{it.folder==f}} έγγραφα")},leadingContent={Icon(Icons.Default.Folder,null)},modifier=Modifier.clickable{folder=f;filter=f}) } }
-            } else {
-                Text(if(filter=="Αγαπημένα") "Αγαπημένα έγγραφα" else "Τα έγγραφά μου",style=MaterialTheme.typography.titleMedium)
-                val shown=state.items.filter { it.title.contains(query,true) && (filter=="Όλα" || it.favorite || it.folder==filter) }
-                LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    items(shown,key={it.id}) { item ->
-                        Card(Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically) {
-                                Icon(Icons.Default.InsertDriveFile,null,tint=Color(0xFF657D95),modifier=Modifier.size(30.dp))
-                                Column(Modifier.weight(1f).padding(start=10.dp)){Text(item.title);Text("${item.category} • ${item.folder}",style=MaterialTheme.typography.bodySmall)}
-                                IconButton(onClick={item.favorite=!item.favorite;saveState(context,state);state=loadState(context)}){Icon(if(item.favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,null)}
-                                IconButton(onClick={File(context.filesDir,"documents/${item.fileName}").delete();state.items.remove(item);saveState(context,state);state=loadState(context)}){Icon(Icons.Default.Delete,null)}
+            when (filter) {
+                "Φάκελοι" -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Οι φάκελοί μου", style = MaterialTheme.typography.titleMedium); Spacer(Modifier.weight(1f)); TextButton(onClick = { showManage = true }) { Text("Διαχείριση") } }
+                    LazyColumn { items(state.folders) { f -> ListItem(headlineContent = { Text(f) }, supportingContent = { Text("${state.items.count { it.folder == f }} έγγραφα") }, leadingContent = { Icon(Icons.Default.Folder, null) }, modifier = Modifier.clickable { filter = "folder:$f" }) } }
+                }
+                "Κατηγορίες" -> {
+                    Text("Κατηγορίες", style = MaterialTheme.typography.titleMedium)
+                    LazyColumn { items(state.categories) { c -> ListItem(headlineContent = { Text(c) }, supportingContent = { Text("${state.items.count { it.category == c }} έγγραφα") }, leadingContent = { Icon(Icons.Default.Label, null) }, modifier = Modifier.clickable { filter = "category:$c" }) } }
+                }
+                else -> {
+                    Text(if (filter == "Αγαπημένα") "Αγαπημένα έγγραφα" else "Τα έγγραφά μου", style = MaterialTheme.typography.titleMedium)
+                    val shown = state.items.filter {
+                        it.title.contains(query, true) &&
+                            (filter != "Αγαπημένα" || it.favorite) &&
+                            (!filter.startsWith("folder:") || it.folder == filter.removePrefix("folder:")) &&
+                            (!filter.startsWith("category:") || it.category == filter.removePrefix("category:"))
+                    }.sortedByDescending { it.createdAt }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(shown, key = { it.id }) { item ->
+                            Card(Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(if (item.fileName.endsWith(".pdf")) Icons.Default.PictureAsPdf else Icons.Default.Image, null, tint = Color(0xFF657D95), modifier = Modifier.size(30.dp))
+                                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                        Text(item.title)
+                                        Text("${item.category} • ${item.folder}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    IconButton(onClick = { item.favorite = !item.favorite; saveState(context, state); state = loadState(context) }) { Icon(if (item.favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "Αγαπημένο") }
+                                    IconButton(onClick = { selectedItem = item; renameTitle = item.title; showRename = true }) { Icon(Icons.Default.Edit, "Επεξεργασία") }
+                                    IconButton(onClick = { File(documentsDir(context), item.fileName).delete(); state.items.removeAll { it.id == item.id }; saveState(context, state); state = loadState(context); notice = "Το έγγραφο διαγράφηκε." }) { Icon(Icons.Default.Delete, "Διαγραφή") }
+                                }
                             }
                         }
                     }
@@ -123,56 +304,157 @@ fun ArchiveApp(context:Context) {
             }
         }
     }
-    if(showAdd) AlertDialog(onDismissRequest={showAdd=false},title={Text("Προσθήκη εγγράφου")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(title,{title=it},label={Text("Τίτλος εγγράφου *")})
-            Text("Κατηγορία")
-            state.categories.forEach { TextButton(onClick={category=it}){Text(if(category==it) "✓ $it" else it)} }
-            Text("Φάκελος")
-            state.folders.forEach { TextButton(onClick={folder=it}){Text(if(folder==it) "✓ $it" else it)} }
-        }
-    },confirmButton={TextButton(onClick={if(title.isNotBlank()){showAdd=false;picker.launch(arrayOf("application/pdf","image/*"))}}){Text("Επιλογή αρχείου")}},dismissButton={TextButton(onClick={showAdd=false}){Text("Άκυρο")}})
-    if(showNewFolder) AlertDialog(onDismissRequest={showNewFolder=false},title={Text("Νέος φάκελος")},text={OutlinedTextField(newName,{newName=it},label={Text("Όνομα")})},confirmButton={TextButton(onClick={if(newName.isNotBlank()){state.folders.add(newName.trim());saveState(context,state);state=loadState(context);newName="";showNewFolder=false}}){Text("Δημιουργία")}})
-    if(showSettings) AlertDialog(onDismissRequest={showSettings=false},title={Text("Ρυθμίσεις")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            Text("Επιλογή Pastel θέματος")
-            tones.forEach { (name,color) -> TextButton(onClick={themeName=name;prefs.edit().putString("theme",name).apply()}){Text(if(themeName==name) "✓ $name" else name)} }
-            TextButton(onClick={exportBackup(context);notice="Το Backup αποθηκεύτηκε στα αρχεία της εφαρμογής."}){Text("Δημιουργία πλήρους Backup")}
-            Text("Η επαναφορά Backup και ο συγχρονισμός Wi-Fi θα προστεθούν στην επόμενη υλοποίηση.")
-            TextButton(onClick={showSettings=false}){Text("Κλείσιμο")}
-        }
-    },confirmButton={})
-    if(notice.isNotBlank()) LaunchedEffect(notice){kotlinx.coroutines.delay(2500);notice=""}
+
+    if (showAdd) AlertDialog(
+        onDismissRequest = { showAdd = false },
+        title = { Text("Προσθήκη εγγράφου") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(title, { title = it }, label = { Text("Τίτλος εγγράφου *") }, singleLine = true)
+                Text("Κατηγορία")
+                state.categories.forEach { TextButton(onClick = { category = it }) { Text(if (category == it) "✓ $it" else it) } }
+                Text("Φάκελος")
+                state.folders.forEach { TextButton(onClick = { folder = it }) { Text(if (folder == it) "✓ $it" else it) } }
+            }
+        },
+        confirmButton = { TextButton(onClick = { if (title.isNotBlank()) { showAdd = false; importPicker.launch(arrayOf("application/pdf", "image/*")) } else notice = "Ο τίτλος είναι υποχρεωτικός." }) { Text("Από αρχεία") } },
+        dismissButton = { TextButton(onClick = { if (title.isNotBlank()) { showAdd = false; camera.launch(null) } else notice = "Συμπλήρωσε πρώτα τίτλο." }) { Text("Κάμερα") } }
+    )
+
+    if (showScanFinish) AlertDialog(
+        onDismissRequest = { showScanFinish = false },
+        title = { Text("Σάρωση εγγράφου") },
+        text = { Text("Έχουν φωτογραφηθεί ${pendingCameraImages.size} σελίδες. Μπορείς να προσθέσεις άλλη σελίδα ή να δημιουργήσεις ένα ενιαίο PDF.") },
+        confirmButton = { TextButton(onClick = { camera.launch(null) }) { Text("Προσθήκη σελίδας") } },
+        dismissButton = { TextButton(onClick = {
+            runCatching {
+                val pdf = PdfDocument()
+                pendingCameraImages.forEachIndexed { index, name ->
+                    val bitmap = BitmapFactory.decodeFile(File(documentsDir(context), name).absolutePath)
+                    val page = pdf.startPage(PdfDocument.PageInfo.Builder(595, 842, index + 1).create())
+                    val scaled = Bitmap.createScaledBitmap(bitmap, 555, (bitmap.height * 555f / bitmap.width).toInt().coerceAtMost(790), true)
+                    page.canvas.drawBitmap(scaled, 20f, 20f, null)
+                    pdf.finishPage(page); bitmap.recycle(); scaled.recycle()
+                }
+                val pdfName = "scan_${UUID.randomUUID()}.pdf"
+                File(documentsDir(context), pdfName).outputStream().use { pdf.writeTo(it) }; pdf.close()
+                state.items.add(ArchiveItem(UUID.randomUUID().toString(), if (title.isBlank()) "Σαρωμένο έγγραφο" else title, pdfName, category, folder))
+                pendingCameraImages.forEach { File(documentsDir(context), it).delete() }; pendingCameraImages.clear()
+                saveState(context, state); state = loadState(context); title = ""
+                notice = "Το PDF δημιουργήθηκε."
+            }.onFailure { notice = "Αποτυχία δημιουργίας PDF." }
+            showScanFinish = false
+        }) { Text("Ολοκλήρωση PDF") } }
+    )
+
+    if (showRename && selectedItem != null) AlertDialog(
+        onDismissRequest = { showRename = false },
+        title = { Text("Επεξεργασία εγγράφου") },
+        text = {
+            Column {
+                OutlinedTextField(renameTitle, { renameTitle = it }, label = { Text("Τίτλος") })
+                Text("Κατηγορία")
+                state.categories.forEach { TextButton(onClick = { selectedItem!!.category = it }) { Text(it) } }
+                Text("Φάκελος")
+                state.folders.forEach { TextButton(onClick = { selectedItem!!.folder = it }) { Text(it) } }
+            }
+        },
+        confirmButton = { TextButton(onClick = { if (renameTitle.isNotBlank()) selectedItem!!.title = renameTitle.trim(); saveState(context, state); state = loadState(context); showRename = false }) { Text("Αποθήκευση") } },
+        dismissButton = { TextButton(onClick = { showRename = false }) { Text("Άκυρο") } }
+    )
+
+    if (showManage) AlertDialog(
+        onDismissRequest = { showManage = false },
+        title = { Text("Φάκελοι και κατηγορίες") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Φάκελοι", style = MaterialTheme.typography.titleSmall)
+                state.folders.forEach { f -> Row(verticalAlignment = Alignment.CenterVertically) { Text(f, Modifier.weight(1f)); TextButton(onClick = { state.folders.remove(f); state.items.filter { it.folder == f }.forEach { it.folder = "Προσωπικά" }; saveState(context, state); state = loadState(context) }) { Text("Διαγραφή") } } }
+                OutlinedTextField(newName, { newName = it }, label = { Text("Νέος φάκελος") }, singleLine = true)
+                TextButton(onClick = { if (newName.isNotBlank() && newName !in state.folders) { state.folders.add(newName.trim()); newName = ""; saveState(context, state); state = loadState(context) } }) { Text("Προσθήκη φακέλου") }
+                Divider()
+                Text("Κατηγορίες", style = MaterialTheme.typography.titleSmall)
+                state.categories.forEach { c -> Row(verticalAlignment = Alignment.CenterVertically) { Text(c, Modifier.weight(1f)); TextButton(onClick = { state.categories.remove(c); state.items.filter { it.category == c }.forEach { it.category = "Άλλα" }; saveState(context, state); state = loadState(context) }) { Text("Διαγραφή") } } }
+                OutlinedTextField(newName, { newName = it }, label = { Text("Νέα κατηγορία") }, singleLine = true)
+                TextButton(onClick = { if (newName.isNotBlank() && newName !in state.categories) { state.categories.add(newName.trim()); newName = ""; saveState(context, state); state = loadState(context) } }) { Text("Προσθήκη κατηγορίας") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showManage = false }) { Text("Κλείσιμο") } }
+    )
+
+    if (showSettings) AlertDialog(
+        onDismissRequest = { showSettings = false },
+        title = { Text("Ρυθμίσεις") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Pastel χρώματα", style = MaterialTheme.typography.titleSmall)
+                tones.forEach { (name, _) -> TextButton(onClick = { themeName = name; prefs.edit().putString("theme", name).apply() }) { Text(if (themeName == name) "✓ $name" else name) } }
+                Divider()
+                TextButton(onClick = { backupCreator.launch("ToArxeioMou-Backup.zip") }) { Text("Δημιουργία πλήρους Backup") }
+                TextButton(onClick = { showSettings = false; backupPicker.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Επαναφορά Backup") }
+                TextButton(onClick = { showSync = true; showSettings = false }) { Text("Συγχρονισμός μέσω Wi-Fi") }
+                TextButton(onClick = { unlocked = false; creatingPin = false; showSettings = false }) { Text("Κλείδωμα εφαρμογής") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Κλείσιμο") } }
+    )
+
+    if (showSync) AlertDialog(
+        onDismissRequest = { syncServer?.close(); syncServer = null; showSync = false },
+        title = { Text("Συγχρονισμός μέσω Wi-Fi") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Σύνδεσε τις δύο συσκευές στο ίδιο Wi-Fi. Ο συγχρονισμός μεταφέρει πλήρες αρχείο Backup.")
+                Text("IP αυτής της συσκευής: ${localWifiAddress(context)}")
+                OutlinedTextField(syncIp, { syncIp = it }, label = { Text("IP συσκευής αποστολής") }, singleLine = true)
+                TextButton(enabled = !syncBusy, onClick = {
+                    syncBusy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val server = ServerSocket(PORT)
+                                syncServer = server
+                                val socket = server.accept()
+                                socket.getInputStream().use { input ->
+                                    val temp = File(context.cacheDir, "incoming_backup.zip")
+                                    temp.outputStream().use { input.copyTo(it) }
+                                    temp.inputStream().use { restoreBackup(context, it) }
+                                }
+                                socket.close(); server.close()
+                            }
+                            state = loadState(context); notice = "Ο συγχρονισμός ολοκληρώθηκε."
+                        } catch (_: Exception) { notice = "Δεν ολοκληρώθηκε η λήψη. Έλεγξε το Wi-Fi." }
+                        finally { syncBusy = false; syncServer = null }
+                    }
+                }) { Text(if (syncBusy) "Αναμονή σύνδεσης…" else "Λήψη από άλλη συσκευή") }
+                TextButton(enabled = !syncBusy && syncIp.isNotBlank(), onClick = {
+                    syncBusy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                val socket = Socket(syncIp.trim(), PORT)
+                                createBackup(context, socket.getOutputStream())
+                                socket.close()
+                            }
+                            notice = "Το αρχείο στάλθηκε επιτυχώς."
+                        } catch (_: Exception) { notice = "Αποτυχία αποστολής. Έλεγξε IP και Wi-Fi." }
+                        finally { syncBusy = false }
+                    }
+                }) { Text("Αποστολή σε αυτή την IP") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { syncServer?.close(); syncServer = null; showSync = false }) { Text("Κλείσιμο") } }
+    )
+
+    if (notice.isNotBlank()) LaunchedEffect(notice) { kotlinx.coroutines.delay(3500); notice = "" }
 }
 
 @Composable
-fun HomeTile(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,modifier:Modifier,color:Color,click:()->Unit) {
-    Card(modifier.clickable(onClick=click),colors=CardDefaults.cardColors(containerColor=color),shape=RoundedCornerShape(18.dp)) {
-        Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){Icon(icon,null,modifier=Modifier.size(28.dp));Text(label,fontSize=12.sp)}
-    }
-}
-
-fun loadState(context:Context):ArchiveState {
-    val raw=context.getSharedPreferences("archive",Context.MODE_PRIVATE).getString("data",null) ?: return ArchiveState()
-    return runCatching{Gson().fromJson<ArchiveState>(raw,object:TypeToken<ArchiveState>(){}.type)}.getOrElse{ArchiveState()}
-}
-fun saveState(context:Context,state:ArchiveState){context.getSharedPreferences("archive",Context.MODE_PRIVATE).edit().putString("data",Gson().toJson(state)).apply()}
-fun exportBackup(context:Context) {
-    val output=File(context.getExternalFilesDir(null),"ToArxeioMou-Backup.zip")
-    ZipOutputStream(FileOutputStream(output)).use { zip ->
-        zip.putNextEntry(ZipEntry("archive.json"));zip.write(Gson().toJson(loadState(context)).toByteArray());zip.closeEntry()
-        File(context.filesDir,"documents").listFiles()?.forEach { file -> zip.putNextEntry(ZipEntry("documents/${file.name}"));file.inputStream().use{it.copyTo(zip)};zip.closeEntry() }
-    }
-}
-fun importBackup(context:Context) {
-    val backup=File(context.getExternalFilesDir(null),"ToArxeioMou-Backup.zip")
-    if(!backup.exists())return
-    ZipInputStream(FileInputStream(backup)).use { zip ->
-        var entry=zip.nextEntry
-        while(entry!=null) {
-            if(entry.name=="archive.json") context.getSharedPreferences("archive",Context.MODE_PRIVATE).edit().putString("data",zip.readBytes().toString(Charsets.UTF_8)).apply()
-            else if(entry.name.startsWith("documents/") && !entry.name.contains("..")) {val target=File(context.filesDir,entry.name);target.parentFile?.mkdirs();target.outputStream().use{zip.copyTo(it)}}
-            zip.closeEntry();entry=zip.nextEntry
+private fun HomeTile(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, color: Color, click: () -> Unit) {
+    Card(modifier.clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = color), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null, modifier = Modifier.size(28.dp))
+            Text(label, fontSize = 12.sp)
         }
     }
 }
